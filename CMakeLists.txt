@@ -105,6 +105,11 @@ if(PQC_BUILD_TESTS)
         target_compile_options(test_montmul PRIVATE ${PQC_SIMD_FLAGS})
     endif()
     add_test(NAME montmul_equiv COMMAND test_montmul)
+
+    # Scalar lazy-reduction model (no SIMD required)
+    add_executable(test_lazy_model tests/test_lazy_model.cpp)
+    target_link_libraries(test_lazy_model PRIVATE pqc_core)
+    add_test(NAME lazy_model COMMAND test_lazy_model)
 endif()
 
 # ---------------------------------------------------------------------------
