@@ -33,14 +33,15 @@ int main() {
         CHECK(freeze(r[i]) == freeze(static_cast<std::int16_t>(a[i] - b[i])));
     }
 
-    // Serialize / deserialize
+    // Serialize / deserialize (now returns bool)
     std::array<std::uint8_t, 384> bytes{};
-    poly_tobytes(bytes, a);
+    CHECK(poly_tobytes(bytes, a));
     Poly c{};
-    poly_frombytes(c, bytes);
+    CHECK(poly_frombytes(c, bytes));
     for (std::size_t i = 0; i < N; ++i) {
         CHECK(freeze(c[i]) == freeze(a[i]));
     }
+    CHECK(poly_check_modulus(c));
 
     if (failures == 0) {
         std::printf("PASS: poly arithmetic + serdes\n");

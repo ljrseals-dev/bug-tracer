@@ -3,6 +3,7 @@
 #include "pqc/poly.hpp"
 #include "pqc/field.hpp"
 #include "pqc/ct.hpp"
+#include <array>
 #include <cstdint>
 #include <cstring>
 
@@ -33,48 +34,81 @@ void poly_tomont(Poly& p) noexcept {
 }
 
 // 12-bit serialization (FIPS 203 ByteEncode_12)
-void poly_tobytes(std::span<std::uint8_t> out, const Poly& p) noexcept {
-    // out.size() >= 384
+bool poly_tobytes(std::span<std::uint8_t> out, const Poly& p) noexcept {
+    if (out.size() < 384) { return false; }
     for (std::size_t i = 0; i < N / 2; ++i) {
-        std::int16_t t0 = freeze(p[2 * i]);
-        std::int16_t t1 = freeze(p[2 * i + 1]);
+        const std::uint16_t t0 = static_cast<std::uint16_t>(freeze(p[2 * i]));
+        const std::uint16_t t1 = static_cast<std::uint16_t>(freeze(p[2 * i + 1]));
         out[3 * i + 0] = static_cast<std::uint8_t>(t0);
         out[3 * i + 1] = static_cast<std::uint8_t>((t0 >> 8) | (t1 << 4));
         out[3 * i + 2] = static_cast<std::uint8_t>(t1 >> 4);
     }
+    return true;
 }
 
-void poly_frombytes(Poly& p, std::span<const std::uint8_t> in) noexcept {
+bool poly_frombytes(Poly& p, std::span<const std::uint8_t> in) noexcept {
+    if (in.size() < 384) { return false; }
     for (std::size_t i = 0; i < N / 2; ++i) {
         p[2 * i]     = static_cast<std::int16_t>(in[3 * i + 0] | ((in[3 * i + 1] & 0x0F) << 8));
         p[2 * i + 1] = static_cast<std::int16_t>((in[3 * i + 1] >> 4) | (in[3 * i + 2] << 4));
     }
+    return true;
 }
 
-// Compress: map coefficients to d bits
-void poly_compress(std::span<std::uint8_t> out, const Poly& p, std::uint8_t d) noexcept {
-    // Simplified portable version; production code needs careful constant-time packing
-    std::array<std::uint8_t, 320> tmp{}; // max needed
-    std::size_t idx = 0;
+bool poly_check_modulus(const Poly& p) noexcept {
+    // bad |= (coeff >= q), without branching on the data. A negative int16 reinterprets
+    // as a large uint16 and is flagged, which is correct for a decoded coefficient.
+    std::uint32_t bad = 0;
     for (std::size_t i = 0; i < N; ++i) {
-        std::int16_t u = freeze(p[i]);
-        // ((u << d) + q/2) / q
-        std::uint32_t t = static_cast<std::uint32_t>(((static_cast<std::uint32_t>(u) << d) + (Q / 2)) / Q);
-        t &= (1u << d) - 1u;
-        // pack bits
-        // (simplified sequential packing for clarity; agent should harden packing loops)
-        for (std::uint8_t b = 0; b < d; ++b) {
-            if ((t >> b) & 1u) {
-                tmp[idx / 8] |= static_cast<std::uint8_t>(1u << (idx % 8));
-            }
-            ++idx;
+        const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::uint16_t>(p[i]));
+        const std::uint32_t diff = v - static_cast<std::uint32_t>(Q);   // bit 31 set iff v < q
+        bad |= (~diff >> 31) & 1u;
+    }
+    return bad == 0;
+}
+
+// Compress: map coefficients to d bits (FIPS 203 Compress_d, little-endian bit packing).
+// No branch on coefficient data and no division: round(2^d * u / q) is computed as
+// ((u << d) * 80635 + 2^27) >> 28.  80635 = round(2^28 / 3329).
+// UNVERIFIED: the multiply-shift equals exact division only if test_poly_compress_equiv
+// passes for every u in [0,q) and d in {1,4,5,10,11}. Do not merge until it does.
+bool poly_compress(std::span<std::uint8_t> out, const Poly& p, std::uint8_t d) noexcept {
+    if (d < 1 || d > 11) { return false; }
+    const std::size_t nbytes = (static_cast<std::size_t>(N) * d + 7) / 8;
+    if (out.size() < nbytes) { return false; }
+
+    constexpr std::size_t kMaxCompressedBytes = (N * 11 + 7) / 8;   // 352, du = 11
+    std::array<std::uint8_t, kMaxCompressedBytes> tmp{};
+
+    std::uint64_t acc = 0;
+    unsigned      nacc = 0;
+    std::size_t   pos = 0;
+    const std::uint32_t mask = (1u << d) - 1u;
+
+    for (std::size_t i = 0; i < N; ++i) {
+        const std::uint64_t u = static_cast<std::uint64_t>(static_cast<std::uint16_t>(freeze(p[i])));
+        std::uint64_t t = (u << d) * 80635u;
+        t = ((t + (1ull << 27)) >> 28) & mask;
+
+        acc |= t << nacc;
+        nacc += d;
+        while (nacc >= 8) {            // trip count depends only on d (public)
+            tmp[pos++] = static_cast<std::uint8_t>(acc & 0xFFu);
+            acc >>= 8;
+            nacc -= 8;
         }
     }
-    std::size_t nbytes = (static_cast<std::size_t>(N) * d + 7) / 8;
+    if (nacc > 0) { tmp[pos++] = static_cast<std::uint8_t>(acc & 0xFFu); }
+
     std::memcpy(out.data(), tmp.data(), nbytes);
+    return true;
 }
 
-void poly_decompress(Poly& p, std::span<const std::uint8_t> in, std::uint8_t d) noexcept {
+bool poly_decompress(Poly& p, std::span<const std::uint8_t> in, std::uint8_t d) noexcept {
+    if (d < 1 || d > 11) { return false; }
+    const std::size_t need = (static_cast<std::size_t>(N) * d + 7) / 8;
+    if (in.size() < need) { return false; }
+
     std::size_t idx = 0;
     for (std::size_t i = 0; i < N; ++i) {
         std::uint32_t t = 0;
@@ -85,40 +119,46 @@ void poly_decompress(Poly& p, std::span<const std::uint8_t> in, std::uint8_t d) 
         // (t * q + 2^{d-1}) / 2^d
         p[i] = static_cast<std::int16_t>(((t * Q) + (1u << (d - 1))) >> d);
     }
+    return true;
 }
 
-// CBD sampling (eta = 2 or 3)
-void poly_cbd(Poly& p, std::span<const std::uint8_t> buf, std::uint8_t eta) noexcept {
+// CBD sampling (eta = 2 or 3), FIPS 203 Algorithm 8.
+bool poly_cbd(Poly& p, std::span<const std::uint8_t> buf, std::uint8_t eta) noexcept {
     if (eta == 2) {
+        if (buf.size() < (N * 4) / 8) { return false; }          // 128 bytes
         for (std::size_t i = 0; i < N / 8; ++i) {
-            std::uint32_t t = static_cast<std::uint32_t>(buf[2 * i]) |
-                              (static_cast<std::uint32_t>(buf[2 * i + 1]) << 8);
+            // 4 bytes -> 32 bits -> 8 coefficients, 4 bits each.
+            const std::uint32_t t = static_cast<std::uint32_t>(buf[4 * i + 0])
+                                  | (static_cast<std::uint32_t>(buf[4 * i + 1]) << 8)
+                                  | (static_cast<std::uint32_t>(buf[4 * i + 2]) << 16)
+                                  | (static_cast<std::uint32_t>(buf[4 * i + 3]) << 24);
             for (std::size_t j = 0; j < 8; ++j) {
-                std::int16_t a = static_cast<std::int16_t>((t >> (2 * j)) & 0x3);
-                std::int16_t b = static_cast<std::int16_t>((t >> (2 * j + 8)) & 0x3); // wrong layout; fix later
-                // Correct bit extraction for CBD_2
-                a = static_cast<std::int16_t>((t >> (4 * j)) & 0x1)
-                  + static_cast<std::int16_t>((t >> (4 * j + 1)) & 0x1);
-                b = static_cast<std::int16_t>((t >> (4 * j + 2)) & 0x1)
-                  + static_cast<std::int16_t>((t >> (4 * j + 3)) & 0x1);
+                const std::int16_t a = static_cast<std::int16_t>(
+                    ((t >> (4 * j)) & 0x1u) + ((t >> (4 * j + 1)) & 0x1u));
+                const std::int16_t b = static_cast<std::int16_t>(
+                    ((t >> (4 * j + 2)) & 0x1u) + ((t >> (4 * j + 3)) & 0x1u));
                 p[8 * i + j] = static_cast<std::int16_t>(a - b);
             }
         }
-    } else { // eta == 3
+        return true;
+    }
+    if (eta == 3) {
+        if (buf.size() < (N * 6) / 8) { return false; }          // 192 bytes
         for (std::size_t i = 0; i < N / 4; ++i) {
-            std::uint32_t t = static_cast<std::uint32_t>(buf[3 * i]) |
-                              (static_cast<std::uint32_t>(buf[3 * i + 1]) << 8) |
-                              (static_cast<std::uint32_t>(buf[3 * i + 2]) << 16);
+            const std::uint32_t t = static_cast<std::uint32_t>(buf[3 * i])
+                                  | (static_cast<std::uint32_t>(buf[3 * i + 1]) << 8)
+                                  | (static_cast<std::uint32_t>(buf[3 * i + 2]) << 16);
             for (std::size_t j = 0; j < 4; ++j) {
-                std::int16_t a = static_cast<std::int16_t>((t >> (6 * j)) & 0x7);
-                // popcount of 3 bits
-                a = static_cast<std::int16_t>((a & 1) + ((a >> 1) & 1) + ((a >> 2) & 1));
-                std::int16_t b = static_cast<std::int16_t>((t >> (6 * j + 3)) & 0x7);
-                b = static_cast<std::int16_t>((b & 1) + ((b >> 1) & 1) + ((b >> 2) & 1));
+                const std::uint32_t x = (t >> (6 * j)) & 0x7u;
+                const std::uint32_t y = (t >> (6 * j + 3)) & 0x7u;
+                const std::int16_t a = static_cast<std::int16_t>((x & 1u) + ((x >> 1) & 1u) + ((x >> 2) & 1u));
+                const std::int16_t b = static_cast<std::int16_t>((y & 1u) + ((y >> 1) & 1u) + ((y >> 2) & 1u));
                 p[4 * i + j] = static_cast<std::int16_t>(a - b);
             }
         }
+        return true;
     }
+    return false;
 }
 
 } // namespace pqc
