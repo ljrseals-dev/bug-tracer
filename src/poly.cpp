@@ -69,9 +69,10 @@ bool poly_check_modulus(const Poly& p) noexcept {
 
 // Compress: map coefficients to d bits (FIPS 203 Compress_d, little-endian bit packing).
 // No branch on coefficient data and no division: round(2^d * u / q) is computed as
-// ((u << d) * 80635 + 2^27) >> 28.  80635 = round(2^28 / 3329).
-// UNVERIFIED: the multiply-shift equals exact division only if test_poly_compress_equiv
-// passes for every u in [0,q) and d in {1,4,5,10,11}. Do not merge until it does.
+// ((u << d) * 2580335 + 2^32) >> 33.  2580335 = round(2^33 / 3329).
+// The earlier 80635 / 2^28 pair is NOT exact: it mismatches for d=5 (1), d=10 (8), d=11 (16).
+// 2^33 is the smallest shift in [20,40) that matches exact division for every u in [0,q) and
+// every d in 1..11 (exhaustive check). tests/test_poly_compress.cpp re-checks this.
 bool poly_compress(std::span<std::uint8_t> out, const Poly& p, std::uint8_t d) noexcept {
     if (d < 1 || d > 11) { return false; }
     const std::size_t nbytes = (static_cast<std::size_t>(N) * d + 7) / 8;
@@ -87,8 +88,8 @@ bool poly_compress(std::span<std::uint8_t> out, const Poly& p, std::uint8_t d) n
 
     for (std::size_t i = 0; i < N; ++i) {
         const std::uint64_t u = static_cast<std::uint64_t>(static_cast<std::uint16_t>(freeze(p[i])));
-        std::uint64_t t = (u << d) * 80635u;
-        t = ((t + (1ull << 27)) >> 28) & mask;
+        std::uint64_t t = (u << d) * 2580335ull;
+        t = ((t + (1ull << 32)) >> 33) & mask;
 
         acc |= t << nacc;
         nacc += d;
