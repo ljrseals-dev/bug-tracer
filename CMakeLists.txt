@@ -27,7 +27,14 @@ endif()
 
 # SIMD compile definitions + flags
 set(PQC_SIMD_FLAGS "")
+set(PQC_SIMD_ENABLED OFF)
+
+if(PQC_ENABLE_AVX2 AND PQC_ENABLE_NEON)
+    message(FATAL_ERROR "Enable only one of PQC_ENABLE_AVX2 / PQC_ENABLE_NEON")
+endif()
+
 if(PQC_ENABLE_AVX2)
+    set(PQC_SIMD_ENABLED ON)
     add_compile_definitions(PQC_USE_AVX2)
     if(NOT MSVC)
         list(APPEND PQC_SIMD_FLAGS -mavx2)
@@ -35,7 +42,9 @@ if(PQC_ENABLE_AVX2)
         list(APPEND PQC_SIMD_FLAGS /arch:AVX2)
     endif()
 endif()
+
 if(PQC_ENABLE_NEON)
+    set(PQC_SIMD_ENABLED ON)
     add_compile_definitions(PQC_USE_NEON)
     # ARMv8-A already has NEON; no extra flag usually required
 endif()
@@ -64,6 +73,7 @@ endif()
 if(PQC_BUILD_TESTS)
     enable_testing()
 
+    # Always-built scalar tests
     add_executable(test_field tests/test_field.cpp)
     target_link_libraries(test_field PRIVATE pqc_core)
     add_test(NAME field COMMAND test_field)
@@ -84,32 +94,25 @@ if(PQC_BUILD_TESTS)
     target_link_libraries(test_timing PRIVATE pqc_core)
     add_test(NAME timing COMMAND test_timing)
 
-    # SIMD equivalence (only meaningful when a SIMD path is enabled)
-    add_executable(test_ntt_equiv tests/test_ntt_equiv.cpp)
-    target_link_libraries(test_ntt_equiv PRIVATE pqc_core)
-    if(PQC_SIMD_FLAGS)
-        target_compile_options(test_ntt_equiv PRIVATE ${PQC_SIMD_FLAGS})
-    endif()
-    add_test(NAME ntt_equiv COMMAND test_ntt_equiv)
-
-    add_executable(test_freeze_exhaustive tests/test_freeze_exhaustive.cpp)
-    target_link_libraries(test_freeze_exhaustive PRIVATE pqc_core)
-    if(PQC_SIMD_FLAGS)
-        target_compile_options(test_freeze_exhaustive PRIVATE ${PQC_SIMD_FLAGS})
-    endif()
-    add_test(NAME freeze_exhaustive COMMAND test_freeze_exhaustive)
-
-    add_executable(test_montmul tests/test_montmul.cpp)
-    target_link_libraries(test_montmul PRIVATE pqc_core)
-    if(PQC_SIMD_FLAGS)
-        target_compile_options(test_montmul PRIVATE ${PQC_SIMD_FLAGS})
-    endif()
-    add_test(NAME montmul_equiv COMMAND test_montmul)
-
     # Scalar lazy-reduction model (no SIMD required)
     add_executable(test_lazy_model tests/test_lazy_model.cpp)
     target_link_libraries(test_lazy_model PRIVATE pqc_core)
     add_test(NAME lazy_model COMMAND test_lazy_model)
+
+    # SIMD-only tests: built only when a SIMD path is enabled.
+    # They call ntt_avx2 / ntt_neon and the vector test hooks.
+    if(PQC_SIMD_ENABLED)
+        foreach(t IN ITEMS ntt_equiv freeze_exhaustive montmul)
+            add_executable(test_${t} tests/test_${t}.cpp)
+            target_link_libraries(test_${t} PRIVATE pqc_core)
+            if(PQC_SIMD_FLAGS)
+                target_compile_options(test_${t} PRIVATE ${PQC_SIMD_FLAGS})
+            endif()
+        endforeach()
+        add_test(NAME ntt_equiv         COMMAND test_ntt_equiv)
+        add_test(NAME freeze_exhaustive COMMAND test_freeze_exhaustive)
+        add_test(NAME montmul_equiv     COMMAND test_montmul)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -119,6 +122,7 @@ if(PQC_BUILD_BENCH)
     add_executable(bench_ntt benchmarks/bench_ntt.cpp)
     target_link_libraries(bench_ntt PRIVATE pqc_core)
 
+    # bench_ntt_simd compiles in scalar builds (SIMD calls are #if-guarded)
     add_executable(bench_ntt_simd benchmarks/bench_ntt_simd.cpp)
     target_link_libraries(bench_ntt_simd PRIVATE pqc_core)
     if(PQC_SIMD_FLAGS)
