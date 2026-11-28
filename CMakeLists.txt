@@ -14,13 +14,30 @@ else()
 endif()
 
 # Options
-option(PQC_BUILD_TESTS "Build unit tests" ON)
-option(PQC_BUILD_BENCH "Build benchmarks" ON)
-option(PQC_ENABLE_ASAN "Enable AddressSanitizer" OFF)
+option(PQC_BUILD_TESTS   "Build unit tests"          ON)
+option(PQC_BUILD_BENCH   "Build benchmarks"          ON)
+option(PQC_ENABLE_ASAN   "Enable AddressSanitizer"   OFF)
+option(PQC_ENABLE_AVX2   "Enable AVX2 NTT path"      OFF)
+option(PQC_ENABLE_NEON   "Enable NEON NTT path"      OFF)
 
 if(PQC_ENABLE_ASAN)
     add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address)
+endif()
+
+# SIMD compile definitions + flags
+set(PQC_SIMD_FLAGS "")
+if(PQC_ENABLE_AVX2)
+    add_compile_definitions(PQC_USE_AVX2)
+    if(NOT MSVC)
+        list(APPEND PQC_SIMD_FLAGS -mavx2)
+    else()
+        list(APPEND PQC_SIMD_FLAGS /arch:AVX2)
+    endif()
+endif()
+if(PQC_ENABLE_NEON)
+    add_compile_definitions(PQC_USE_NEON)
+    # ARMv8-A already has NEON; no extra flag usually required
 endif()
 
 # Library
@@ -37,10 +54,16 @@ target_include_directories(pqc_core
         $<INSTALL_INTERFACE:include>
 )
 target_compile_features(pqc_core PUBLIC cxx_std_20)
+if(PQC_SIMD_FLAGS)
+    target_compile_options(pqc_core PRIVATE ${PQC_SIMD_FLAGS})
+endif()
 
+# ---------------------------------------------------------------------------
 # Tests
+# ---------------------------------------------------------------------------
 if(PQC_BUILD_TESTS)
     enable_testing()
+
     add_executable(test_field tests/test_field.cpp)
     target_link_libraries(test_field PRIVATE pqc_core)
     add_test(NAME field COMMAND test_field)
@@ -60,12 +83,42 @@ if(PQC_BUILD_TESTS)
     add_executable(test_timing tests/test_timing.cpp)
     target_link_libraries(test_timing PRIVATE pqc_core)
     add_test(NAME timing COMMAND test_timing)
+
+    # SIMD equivalence (only meaningful when a SIMD path is enabled)
+    add_executable(test_ntt_equiv tests/test_ntt_equiv.cpp)
+    target_link_libraries(test_ntt_equiv PRIVATE pqc_core)
+    if(PQC_SIMD_FLAGS)
+        target_compile_options(test_ntt_equiv PRIVATE ${PQC_SIMD_FLAGS})
+    endif()
+    add_test(NAME ntt_equiv COMMAND test_ntt_equiv)
+
+    add_executable(test_freeze_exhaustive tests/test_freeze_exhaustive.cpp)
+    target_link_libraries(test_freeze_exhaustive PRIVATE pqc_core)
+    if(PQC_SIMD_FLAGS)
+        target_compile_options(test_freeze_exhaustive PRIVATE ${PQC_SIMD_FLAGS})
+    endif()
+    add_test(NAME freeze_exhaustive COMMAND test_freeze_exhaustive)
+
+    add_executable(test_montmul tests/test_montmul.cpp)
+    target_link_libraries(test_montmul PRIVATE pqc_core)
+    if(PQC_SIMD_FLAGS)
+        target_compile_options(test_montmul PRIVATE ${PQC_SIMD_FLAGS})
+    endif()
+    add_test(NAME montmul_equiv COMMAND test_montmul)
 endif()
 
+# ---------------------------------------------------------------------------
 # Benchmarks
+# ---------------------------------------------------------------------------
 if(PQC_BUILD_BENCH)
     add_executable(bench_ntt benchmarks/bench_ntt.cpp)
     target_link_libraries(bench_ntt PRIVATE pqc_core)
+
+    add_executable(bench_ntt_simd benchmarks/bench_ntt_simd.cpp)
+    target_link_libraries(bench_ntt_simd PRIVATE pqc_core)
+    if(PQC_SIMD_FLAGS)
+        target_compile_options(bench_ntt_simd PRIVATE ${PQC_SIMD_FLAGS})
+    endif()
 endif()
 
 # Install
