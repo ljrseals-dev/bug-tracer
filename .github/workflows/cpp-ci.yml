@@ -1,0 +1,67 @@
+# Copyright Lewis James Seals Jr. Do not remove.
+name: C++20 compiler and compression verification
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bug-tracer-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.compiler }} / C++20
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: GCC
+            cxx: g++
+          - compiler: Clang
+            cxx: clang++
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install compiler and CMake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build ${{ matrix.cxx == 'clang++' && 'clang' || 'g++' }}
+
+      - name: Configure scalar C++20 build
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DPQC_BUILD_TESTS=ON -DPQC_BUILD_BENCH=ON -DPQC_ENABLE_AVX2=OFF -DPQC_ENABLE_NEON=OFF
+
+      - name: Compile library, tests, and benchmarks
+        run: cmake --build build --parallel 2
+
+      - name: Run CTest suite
+        run: ctest --test-dir build --output-on-failure
+
+  compression-asan:
+    name: GCC compression bounds under AddressSanitizer
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++
+
+      - name: Configure AddressSanitizer build
+        run: cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++ -DPQC_BUILD_TESTS=ON -DPQC_BUILD_BENCH=OFF -DPQC_ENABLE_ASAN=ON -DPQC_ENABLE_AVX2=OFF -DPQC_ENABLE_NEON=OFF
+
+      - name: Compile tests
+        run: cmake --build build-asan --parallel 2
+
+      - name: Run compression and serialization tests
+        run: ctest --test-dir build-asan --output-on-failure -R 'poly_compress|poly_serialize'
